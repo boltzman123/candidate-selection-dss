@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root {color-scheme:light;--ink:#31333f;--muted:#737783;--accent:#137c80;--bg:white;--grid:#e4e8ee}
+*{box-sizing:border-box}body{margin:0;font:14px system-ui,sans-serif;color:var(--ink);background:var(--bg)}
+svg{width:100%;height:auto;max-height:370px;display:block;overflow:visible}text{fill:var(--muted);font-size:13px}
+#equation-section{margin:20px 8px 8px}#equation{display:grid;grid-template-columns:auto auto;gap:5px 24px;width:max-content;max-width:100%;font:14px ui-monospace,monospace}.candidate-label{fill:#9c4800;font-size:13px;font-weight:600;paint-order:stroke;stroke:var(--bg);stroke-width:4;pointer-events:none}
+#candidate-tooltip{position:fixed;z-index:20;pointer-events:none;background:#202b36;color:white;border-radius:6px;padding:10px 12px;font-size:13px;white-space:pre-line;box-shadow:0 3px 12px #0003;max-width:280px}[data-candidate]{cursor:help;outline:none}
+.point{cursor:ns-resize;touch-action:none;outline:none}.point:focus{stroke:#182f49;stroke-width:4}
+#controls{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:18px;margin:18px 8px 8px}
+label{display:block;margin-bottom:6px}output{display:block;color:var(--accent);font-variant-numeric:tabular-nums;font-size:20px;margin:4px 0}
+input{width:100%;accent-color:var(--accent);cursor:ew-resize}.note{color:var(--muted);font-size:12px;margin:8px 0;min-height:18px}
+.hint{color:var(--muted);margin:8px;font-size:13px}.fixed{font-size:20px;margin:4px 0}
+@media(max-width:640px){#controls{grid-template-columns:repeat(3,minmax(0,1fr))}text{font-size:16px}}
+</style></head><body>
+<svg id="graph" viewBox="0 0 1000 350" role="img" aria-label="Interactive utility curve. Drag the four interior points vertically or use the sliders below.">
+<g id="axes"></g><polyline id="curve" fill="none" stroke="#137c80" stroke-width="3"/>
+<g id="points"></g><g id="candidates"></g>
+<text id="x-label" x="520" y="341" text-anchor="middle">Normalized feature value</text>
+<text transform="translate(17 165) rotate(-90)" text-anchor="middle">Utility</text>
+</svg>
+<p class="hint">Drag a point or slider to see the curve change as you move. Worst = 0 and best = 1 stay fixed.</p>
+<div id="controls"></div>
+<section id="equation-section"><strong>Final utility function</strong><p class="note" id="normalization"></p>
+<div id="equation" aria-label="Piecewise utility equation"></div>
+<p class="note">Coefficients shown to six decimal places; calculations retain full precision.</p></section>
+<div id="candidate-tooltip" role="tooltip" hidden></div>
+<script>
+'use strict';
+const svg=document.querySelector('#graph'), ns='http://www.w3.org/2000/svg';
+const send=(type,extra={})=>parent.postMessage({isStreamlitMessage:true,type,...extra},'*');
+let args=null, values=[], active=null, frame=null, revision=0;
+const px=x=>60+910*x, py=y=>300-270*y;
+const clamp=v=>Math.max(0,Math.min(1,v));
+function element(tag,attrs,parentNode){const el=document.createElementNS(ns,tag);for(const [k,v] of Object.entries(attrs))el.setAttribute(k,v);parentNode.appendChild(el);return el;}
+function interpolate(x){const z=clamp(x)*5, i=Math.min(4,Math.floor(z));return values[i]+(values[i+1]-values[i])*(z-i);}
+function height(){send('streamlit:setFrameHeight',{height:Math.ceil(document.body.getBoundingClientRect().height)+8});}
+function render(){
+ frame=null;
+ document.querySelector('#curve').setAttribute('points',values.map((v,i)=>`${px(i/5)},${py(v)}`).join(' '));
+ document.querySelectorAll('[data-point]').forEach(el=>{const i=Number(el.dataset.point);el.setAttribute('cy',py(values[i]));el.setAttribute('aria-valuenow',values[i]);});
+ document.querySelectorAll('input').forEach(el=>{el.value=values[Number(el.dataset.index)];});
+ document.querySelectorAll('output').forEach(el=>{el.textContent=values[Number(el.dataset.index)].toFixed(3);});
+ document.querySelectorAll('[data-candidate]').forEach((el,i)=>{
+  const candidate=args.candidates[i], v=interpolate(candidate.x);
+  el.setAttribute('transform',`translate(${px(clamp(candidate.x))},${py(v)})`);
+  el.querySelector('title').textContent=`${candidate.id}\nx: ${candidate.x.toFixed(3)}\ny: ${v.toFixed(3)}`;
+ });
+ const fmt=n=>Math.abs(n)<.0000005?'0':Number(n.toFixed(6)).toString();
+ const rows=[[fmt(values[0]),'x ≤ 0']];
+ for(let i=0;i<5;i++){
+  const m=(values[i+1]-values[i])*5, b=values[i]-m*i/5;
+  const formula=Math.abs(m)<.0000005?fmt(b):`${fmt(m)}x ${b<0?'−':'+'} ${fmt(Math.abs(b))}`;
+  rows.push([formula,`${fmt(i/5)} < x ${i===4?'<':'≤'} ${fmt((i+1)/5)}`]);
+ }
+ rows.push([fmt(values[5]),'x ≥ 1']);
+ const equation=document.querySelector('#equation');
+ equation.replaceChildren(...rows.flatMap(([formula,range],i)=>{const left=document.createElement('span'),right=document.createElement('span');left.textContent=(i===0?'u(x) ≈ ':'       ')+formula;right.textContent=range;return [left,right];}));
+}
+function update(i,v){if(i===0||i===5)return;values[i]=clamp(v);if(frame===null)frame=requestAnimationFrame(render);}
+function commit(){if(frame!==null){cancelAnimationFrame(frame);render();}send('streamlit:setComponentValue',{value:{criterion:args.criterion,values:[...values],revision:++revision},dataType:'json'});}
+function build(){
+ document.querySelector('#x-label').textContent=args.feature_name+' (normalized)';
+ document.querySelector('#normalization').textContent=`x = (${args.feature_name.toLowerCase()} − ${args.lower}) / ${args.upper-args.lower}; raw values in ${args.unit}.`;
+ const axes=document.querySelector('#axes');
+ for(let i=0;i<6;i++){
+  const v=i/5;
+  element('line',{x1:60,x2:970,y1:py(v),y2:py(v),stroke:'var(--grid)'},axes);
+  element('text',{x:48,y:py(v)+4,'text-anchor':'end'},axes).textContent=v.toFixed(1);
+  element('text',{x:px(v),y:322,'text-anchor':'middle'},axes).textContent=v.toFixed(1);
+  const circle=element('circle',{cx:px(v),cy:py(values[i]),r:i===0||i===5?5:9,fill:'#137c80','data-point':i},document.querySelector('#points'));
+  const cell=document.createElement('div');document.querySelector('#controls').appendChild(cell);
+  const label=document.createElement('label');label.textContent=`x = ${v.toFixed(1)}`;cell.appendChild(label);
+  if(i>0&&i<5){
+   circle.classList.add('point');circle.setAttribute('tabindex','0');circle.setAttribute('role','slider');circle.setAttribute('aria-label',`Graph point x = ${v.toFixed(1)}`);circle.setAttribute('aria-valuemin','0');circle.setAttribute('aria-valuemax','1');circle.setAttribute('aria-orientation','vertical');
+   const output=document.createElement('output');output.dataset.index=i;cell.appendChild(output);
+   const input=document.createElement('input');input.type='range';input.min='0';input.max='1';input.step='.001';input.dataset.index=i;input.id=`utility-${i}`;label.htmlFor=input.id;cell.appendChild(input);
+   input.addEventListener('input',()=>update(i,Number(input.value)));
+   input.addEventListener('change',commit);
+   circle.addEventListener('pointerdown',e=>{e.preventDefault();active=i;circle.setPointerCapture(e.pointerId);});
+   circle.addEventListener('pointermove',e=>{if(active!==i)return;const p=new DOMPoint(e.clientX,e.clientY).matrixTransform(svg.getScreenCTM().inverse());update(i,Math.round(clamp((300-p.y)/270)*1000)/1000);});
+   for(const event of ['pointerup','pointercancel'])circle.addEventListener(event,e=>{if(active===i){active=null;commit();if(circle.hasPointerCapture(e.pointerId))circle.releasePointerCapture(e.pointerId);}});
+   circle.addEventListener('keydown',e=>{if(['ArrowUp','ArrowRight','ArrowDown','ArrowLeft','Home','End'].includes(e.key)){e.preventDefault();update(i,e.key==='Home'?0:e.key==='End'?1:values[i]+(['ArrowUp','ArrowRight'].includes(e.key)?.01:-.01));commit();}});
+  }else{const fixed=document.createElement('div');fixed.className='fixed';fixed.textContent=`${values[i].toFixed(1)} · ${values[i]===0?'Worst':'Best'}`;cell.appendChild(fixed);}
+  const raw=document.createElement('p');raw.className='note';raw.textContent=`${(args.lower+v*(args.upper-args.lower)).toLocaleString(undefined,{maximumFractionDigits:0})} ${args.unit}`;cell.appendChild(raw);
+ }
+ for(const candidate of args.candidates){const group=element('g',{'data-candidate':'true'},document.querySelector('#candidates'));element('path',{d:'M 0 -8 L 8 0 L 0 8 L -8 0 Z',fill:'#db6b00',stroke:'white','stroke-width':2},group);element('title',{},group);
+  // A generous transparent hit area makes small markers easy to inspect.
+  element('circle',{r:12,fill:'transparent'},group);
+  group.setAttribute('tabindex','0');group.setAttribute('aria-label',candidate.id);
+  const tooltip=document.querySelector('#candidate-tooltip');
+  const show=(event)=>{
+   const matching=args.candidates.filter(other=>Math.abs(other.x-candidate.x)<1e-9);
+   tooltip.textContent=matching.map(other=>`${other.id}\nx: ${other.x.toFixed(3)}\ny: ${interpolate(other.x).toFixed(3)}`).join('\n\n');
+   tooltip.hidden=false;
+   const rect=group.getBoundingClientRect();
+   const x=event.clientX??rect.right, y=event.clientY??rect.top;
+   tooltip.style.left=Math.max(4,Math.min(x+14,innerWidth-tooltip.offsetWidth-8))+'px';
+   tooltip.style.top=Math.max(4,Math.min(y+14,innerHeight-tooltip.offsetHeight-8))+'px';
+  };
+  group.addEventListener('pointerenter',show);group.addEventListener('pointermove',show);
+  group.addEventListener('focus',show);
+  group.addEventListener('pointerleave',()=>tooltip.hidden=true);
+  group.addEventListener('blur',()=>tooltip.hidden=true);
+}
+ render();height();
+}
+window.addEventListener('message',event=>{
+ if(event.source!==parent||event.data.type!=='streamlit:render')return;
+ const incoming=event.data.args;
+ if(!args){args=incoming;values=[...incoming.values];build();}
+ // The mounted editor owns its live values. Backend acknowledgements must not
+ // reset a newer drag already in progress. Feature keys give each curve its own frame.
+ const theme=event.data.theme;
+ if(theme){document.documentElement.style.setProperty('--bg',theme.backgroundColor);document.documentElement.style.setProperty('--ink',theme.textColor);}
+});
+new ResizeObserver(height).observe(document.body);
+send('streamlit:componentReady',{apiVersion:1});
+</script></body></html>

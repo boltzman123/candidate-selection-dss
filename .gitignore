@@ -1,0 +1,22 @@
+# Allowlist: course documents, uploads, secrets and environments stay local.
+/*
+!/.gitignore
+!/app.py
+!/analysis.py
+!/requirements.txt
+!/requirements-dev.txt
+!/README.md
+!/data/
+/data/*
+!/data/demo_candidates.csv
+!/tests/
+/tests/*
+!/tests/test_analysis.py
+!/tests/test_app.py
+!/.streamlit/
+/.streamlit/*
+!/.streamlit/config.toml
+
+!/utility_editor/
+/utility_editor/*
+!/utility_editor/index.html
