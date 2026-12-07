@@ -289,3 +289,67 @@ def utility_equation(points):
         rows.append(rf'{expression}, & {number(x[i])} < x {relation} {number(x[i+1])}')
     rows.append(rf'{number(points[-1,1])}, & x \geq 1')
     return r'u(x) \approx \begin{cases}' + r' \\ '.join(rows) + r'\end{cases}'
+
+
+def redistributed_weights(weights, k, t):
+    """Proportional sweep; never mutate the saved AHP vector."""
+    w = check_weights(weights, len(weights))
+    if not 0 <= k < len(w) or not np.isfinite(t) or not 0 <= t <= 1:
+        raise ValueError('Select a known criterion and a weight between 0 and 1.')
+    if 1 - w[k] <= 1e-15:
+        if t == 1:
+            return w.copy()
+        raise ValueError('Sensitivity unavailable: no positive remaining weight to rescale.')
+    adjusted = w * ((1-t) / (1-w[k]))
+    adjusted[k] = t
+    return adjusted
+
+
+def sensitivity_scenario(utilities, weights, k, t):
+    adjusted = redistributed_weights(weights, k, t)
+    scores = np.asarray(utilities) @ adjusted
+    return dict(weights=adjusted, scores=scores, ranks=ranks(scores),
+                leaders=tuple(np.flatnonzero(scores.max()-scores <= TOL)))
+
+
+def sensitivity_summary(utilities, weights, k):
+    """Enrich the existing analytical result, without sampling for switch locations.
+
+    Stability means all baseline co-leaders remain optimal. At an exact baseline
+    tie the distance can be zero; endpoint-only changes are explicit events.
+    """
+    s = sensitivity(utilities, weights, k)
+    events = []
+    segments = s['segments']
+    for left, right in zip(segments, segments[1:]):
+        t = left['right']
+        scores = s['intercept'] + s['slope']*t
+        events.append(dict(t=t, left=left['leaders'], right=right['leaders'],
+                           at=tuple(np.flatnonzero(scores.max()-scores <= TOL))))
+    for t, seg in [(0., segments[0]), (1., segments[-1])]:
+        if s['endpoints'][t] != seg['leaders']:
+            events.append(dict(t=t, left=None if t == 0 else seg['leaders'],
+                               right=seg['leaders'] if t == 0 else None, at=s['endpoints'][t]))
+    events.sort(key=lambda e: e['t'])
+    baseline = float(weights[k])
+    intervals = [v for v in s['optimal'].values() if v is not None]
+    lo = max(v[0] for v in intervals) if intervals else baseline
+    hi = min(v[1] for v in intervals) if intervals else baseline
+    lo, hi = min(lo, baseline), max(hi, baseline)
+    lower = [e for e in events if e['t'] <= baseline + 1e-14]
+    upper = [e for e in events if e['t'] >= baseline - 1e-14]
+    nearest = min(events, key=lambda e: abs(e['t']-baseline)) if events else None
+    return dict(analysis=s, k=k, baseline=baseline, lower=lo, upper=hi, events=events,
+                lower_distance=abs(baseline-lower[-1]['t']) if lower else None,
+                upper_distance=abs(upper[0]['t']-baseline) if upper else None,
+                distance=abs(nearest['t']-baseline) if nearest else float('inf'), nearest=nearest)
+
+
+def sensitivity_overview(utilities, weights):
+    rows = []
+    for k in range(len(weights)):
+        try:
+            rows.append(sensitivity_summary(utilities, weights, k))
+        except ValueError as exc:
+            rows.append(dict(k=k, baseline=float(weights[k]), distance=float('inf'), error=str(exc)))
+    return sorted(rows, key=lambda row: (row['distance'], row['k']))

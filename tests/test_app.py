@@ -173,3 +173,44 @@ def test_judgment_matrix_reciprocals_validation_and_persistence():
     np.testing.assert_array_equal(app.session_state['matrix'], matrix)
     assert app.text_input(key='pair_2_0').value == '9'
     assert not app.exception
+
+
+def test_sensitivity_slider_reset_selection_and_isolation():
+    from analysis import ahp, screen, maut, sensitivity_scenario
+    app = start()
+    matrix = app.session_state['matrix'].copy()
+    app.sidebar.radio[0].set_value(SECTIONS[4]).run()
+    assert not app.exception
+    baseline = ahp(matrix)['weights']
+    assert app.slider(key='sensitivity_slider').value == baseline[0]*100
+    app.slider(key='sensitivity_slider').set_value(73.).run()
+    assert not app.exception
+    feasible, _ = screen(app.session_state['data'], app.session_state['constraints'])
+    u = maut(feasible,app.session_state['curves'],baseline)['utilities']
+    scenario = sensitivity_scenario(u,baseline,0,.73)
+    assert any(f"{max(scenario['scores']):.6f}" in m.value for m in app.markdown)
+    np.testing.assert_array_equal(app.session_state['matrix'],matrix)
+    next(b for b in app.button if b.label == 'Reset to AHP weights').click().run()
+    assert app.slider(key='sensitivity_slider').value == baseline[0]*100
+    app.selectbox(key='sensitivity_choice').set_value('expected_salary').run()
+    assert not app.exception
+    assert app.slider(key='sensitivity_slider').value == baseline[5]*100
+    for value in [0.,100.]:
+        app.slider(key='sensitivity_slider').set_value(value).run()
+        assert not app.exception
+    app.sidebar.radio[0].set_value(SECTIONS[3]).run()
+    assert not app.exception
+    np.testing.assert_array_equal(app.session_state['matrix'],matrix)
+
+
+def test_sensitivity_single_and_coincident_candidates():
+    for count in [1,2]:
+        app = start()
+        data = app.session_state['data'].iloc[:count].copy()
+        if count == 2:
+            data.iloc[1,1:] = data.iloc[0,1:].values
+        app.session_state['data'] = data
+        app.session_state['constraints'] = {}
+        app.sidebar.radio[0].set_value(SECTIONS[4]).run()
+        assert not app.exception
+        assert any(m.value == 'No switching points' for m in app.metric)

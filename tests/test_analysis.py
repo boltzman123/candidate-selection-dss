@@ -305,3 +305,65 @@ def test_monte_carlo_controlled_draws_and_summary(data, monkeypatch):
     np.testing.assert_allclose(summary['First-place frequency'],wins/100)
     np.testing.assert_allclose(r['draw_scores'],expected[0])
     np.testing.assert_allclose(r['draw_contributions'].sum(axis=1),expected[0])
+
+
+def test_interactive_sensitivity_matches_direct_maut(data):
+    from analysis import sensitivity_overview, sensitivity_scenario
+    curves = default_curves()
+    w = np.array([.1,.2,.15,.25,.1,.2])
+    u = maut(data, curves, w)['utilities']
+    overview = sensitivity_overview(u,w)
+    assert len(overview) == 6
+    assert [r['distance'] for r in overview] == sorted(r['distance'] for r in overview)
+    for row in overview:
+        k, s = row['k'], row['analysis']
+        for t in [0.,.17,w[k],.61,1.] + [e['t'] for e in row['events']]:
+            scenario = sensitivity_scenario(u,w,k,t)
+            assert scenario['weights'].sum() == pytest.approx(1)
+            assert scenario['weights'][k] == t
+            np.testing.assert_allclose(scenario['weights'][np.arange(6)!=k], w[np.arange(6)!=k]*(1-t)/(1-w[k]))
+            direct = maut(data,curves,scenario['weights'])
+            np.testing.assert_allclose(scenario['scores'], direct['scores'])
+            np.testing.assert_array_equal(scenario['ranks'], direct['ranks'])
+            np.testing.assert_allclose(scenario['scores'],s['intercept']+s['slope']*t)
+        for event in row['events']:
+            assert event['t'] in (0.,1.) or any(abs(event['t']-c['t'])<1e-12 and c['on_envelope'] for c in s['crossings'])
+    np.testing.assert_array_equal(w,[.1,.2,.15,.25,.1,.2])
+
+
+def test_robustness_ties_endpoints_and_no_switches():
+    from analysis import sensitivity_summary, redistributed_weights, sensitivity_overview
+    for u in [np.array([[.2,.8]]), np.array([[.5,.5],[.5,.5]]),np.array([[1,1],[0,0]])]:
+        s = sensitivity_summary(u,[.5,.5],0)
+        assert s['events'] == []
+        assert s['distance'] == float('inf')
+        assert (s['lower'],s['upper']) == (0,1)
+    s = sensitivity_summary(np.array([[1,0],[0,1]]),[.5,.5],0)
+    assert s['distance'] == 0
+    assert s['lower'] == s['upper'] == .5
+    assert s['events'][0]['at'] == (0,1)
+    for w in [[0.,1.],[.4,.6]]:
+        s = sensitivity_summary(np.array([[1,1],[0,1]]),w,0)
+        assert len(s['events']) == 1
+        assert s['events'][0]['t'] == 0
+        assert s['events'][0]['at'] == (0,1)
+        assert s['events'][0]['right'] == (0,)
+        assert s['upper_distance'] is None if w[0] else s['upper_distance'] == 0
+    s = sensitivity_summary(np.array([[1,1],[1,0]]),[.4,.6],0)
+    assert s['events'][0]['t'] == 1
+    assert s['distance'] == pytest.approx(.6)
+    rows = sensitivity_overview(np.array([[1,0],[0,1]]),[1.,0.])
+    assert any('error' in r for r in rows)
+    np.testing.assert_array_equal(redistributed_weights([1.,0.],0,1),[1,0])
+    with pytest.raises(ValueError):
+        redistributed_weights([1.,0.],0,.5)
+
+
+def test_switch_boundary_includes_boundary_only_candidate():
+    from analysis import sensitivity_summary
+    s = sensitivity_summary(np.array([[1.,0.],[0.,1.],[.5,.5]]),[.25,.75],0)
+    assert len(s['events']) == 1
+    event = s['events'][0]
+    assert event == dict(t=.5,left=(1,),right=(0,),at=(0,1,2))
+    assert s['upper_distance'] == .25
+    assert s['lower_distance'] is None

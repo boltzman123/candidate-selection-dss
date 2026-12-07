@@ -20,3 +20,5 @@
 !/utility_editor/
 /utility_editor/*
 !/utility_editor/index.html
+
+!/sensitivity_ui.py

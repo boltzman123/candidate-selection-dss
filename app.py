@@ -294,7 +294,8 @@ if section == SECTIONS[2]:
 result = maut(feasible,st.session_state.curves,w)
 leader_ids = [ids[i] for i in np.flatnonzero(result['ranks']==1)]
 if section in SECTIONS[3:]:
-    st.info('Baseline leader' + ('s' if len(leader_ids)>1 else '') + ': ' + ', '.join(leader_ids) + ' · Aggregate preference score, not a prediction of employee success.')
+    if section != SECTIONS[4]:
+        st.info('Baseline leader' + ('s' if len(leader_ids)>1 else '') + ': ' + ', '.join(leader_ids) + ' · Aggregate preference score, not a prediction of employee success.')
     clamped = []
     for key in KEYS:
         p = st.session_state.curves[key]
@@ -350,39 +351,8 @@ if section == SECTIONS[3]:
         table({'Criterion':KEYS,'Contribution difference':delta},columns=['Criterion','Contribution difference'])
 
 if section == SECTIONS[4]:
-    st.subheader('Sensitivity to criterion weights')
-    st.write('How much would a criterion’s importance need to change before a different candidate becomes best? This analysis varies one weight and adjusts all remaining weights proportionally, keeping their total at 100%.')
-    st.caption('This is a proportional weight sweep. Transferring weight between just two criteria, as in the lecture example, is a different scenario and can give different switching points. Candidate attribute values are held fixed here.')
-    key = st.selectbox('Vary this criterion’s weight',KEYS,index=KEYS.index(st.session_state.sensitivity_key))
-    st.session_state.sensitivity_key = key
-    k = KEYS.index(key)
-    st.latex(r"w'_k=t,\quad w'_j=w_j\frac{1-t}{1-w_k}\ (j\ne k),\quad 0\leq t\leq1")
-    st.caption('Candidate values, baseline feasibility and saved utility curves remain fixed. All other weights preserve their relative proportions.')
-    try:
-        s = sensitivity(result['utilities'],w,k)
-    except ValueError as exc:
-        st.error(str(exc))
-        st.stop()
-    t = np.linspace(0,1,201)
-    fig = go.Figure()
-    for i,identifier in enumerate(ids):
-        fig.add_trace(go.Scatter(x=t,y=s['intercept'][i]+s['slope'][i]*t,mode='lines',name=identifier))
-    fig.add_vline(x=w[k],line_dash='dash',annotation_text=f'Baseline {w[k]:.4f}')
-    fig.update_layout(xaxis_title=f'Weight t: {key}',yaxis_title='Aggregate preference score')
-    st.plotly_chart(fig,use_container_width=True)
-    st.write('Exact score lines: Uᵢ(t) = interceptᵢ + slopeᵢ × t')
-    table({'candidate_id':ids,'Intercept':s['intercept'],'Slope':s['slope']},columns=['candidate_id','Intercept','Slope'])
-    st.latex(r't_{ij}=(a_j-a_i)/(b_i-b_j)')
-    show_sensitivity(s,ids)
-    st.subheader('Optimal candidates between crossings')
-    table([{'From':seg['left'],'To':seg['right'],'Leaders':', '.join(ids[i] for i in seg['leaders'])} for seg in s['segments']],columns=['From','To','Leaders'])
-    st.caption('Intervals describe their interiors; at shared boundaries both adjacent leaders tie. Identical lines remain tied throughout; parallel distinct lines do not intersect.')
-    st.write('Endpoint leaders: ' + '; '.join(f"t={t:g}: {', '.join(ids[i] for i in who)}" for t,who in s['endpoints'].items()))
-    with st.expander('All analytical intersections, including crossings below the best score'):
-        rows = [{'t':x['t'],'Pair':f"{ids[x['i']]} / {ids[x['j']]}",
-                 'On best-score envelope':x['on_envelope']} for x in s['crossings']]
-        table(rows,columns=['t','Pair','On best-score envelope'])
-        st.caption('An envelope intersection is a best-score tie; actual changes in the optimal set are shown by adjacent intervals above. Crossings below the envelope do not change the leader.')
+    from sensitivity_ui import render_sensitivity
+    render_sensitivity(result['utilities'], w, ids)
 
 if section == SECTIONS[5]:
     st.markdown('Assessment uncertainty only: technical, communication, aptitude and interview scores vary independently across candidates and criteria. Experience and annual salary are fixed. Baseline feasibility, weights and utility curves are fixed; eligibility is **not reevaluated** in each draw.')
