@@ -4,8 +4,8 @@ from streamlit.testing.v1 import AppTest
 from analysis import read_csv
 
 ROOT = Path(__file__).resolve().parents[1]
-SECTIONS = ['1 · Decision & screening','2 · Utility functions','3 · AHP weights',
-            '4 · MAUT & ranking','5 · Sensitivity','6 · Risk & conclusion']
+SECTIONS = ['1 · Decision & Screening','2 · Utility Functions','3 · AHP Weights',
+            '4 · MAUT & Ranking','5 · Sensitivity Analysis','6 · Risk Analysis','7 · Conclusion']
 
 
 def start():
@@ -214,3 +214,83 @@ def test_sensitivity_single_and_coincident_candidates():
         app.sidebar.radio[0].set_value(SECTIONS[4]).run()
         assert not app.exception
         assert any(m.value == 'No switching points' for m in app.metric)
+
+
+def test_individual_risk_conclusion_shared_results_and_controls():
+    app = start()
+    app.sidebar.radio[0].set_value(SECTIONS[5]).run()
+    app.radio(key='risk_mode').set_value('Individual').run()
+    for j, value in enumerate([0, 3, 10, 20]):
+        app.slider(key='risk_q_'+str(j)).set_value(value).run()
+    app.number_input(key='risk_count').set_value(100).run()
+    app.number_input(key='risk_draw').set_value(73).run()
+    assert not app.exception
+    sim = app.session_state['risk_simulation']
+    np.testing.assert_array_equal(sim['uncertainty'], [0,.03,.1,.2])
+    draw_table = next(f.value for f in app.dataframe if 'Sampled value (after clipping)' in f.value.columns)
+    np.testing.assert_allclose(draw_table['Sampled value (after clipping)'].to_numpy(dtype=float), sim['values'][72,0])
+    app.sidebar.radio[0].set_value(SECTIONS[6]).run()
+    assert not app.exception
+    assert len(app.slider) == len(app.number_input) == 0
+    np.testing.assert_array_equal(app.session_state['risk_simulation']['scores'], sim['scores'])
+    assert [s.value for s in app.subheader] == ['Final decision', 'Decision validity', 'Why this candidate?',
+        'Robustness to preference changes', 'Robustness under Monte Carlo simulation', 'Final assessment']
+    app.sidebar.radio[0].set_value(SECTIONS[5]).run()
+    assert app.radio(key='risk_mode').value == 'Individual'
+    assert [app.slider(key='risk_q_'+str(j)).value for j in range(4)] == [0,3,10,20]
+
+
+def test_conclusion_updates_after_each_upstream_change():
+    app = start()
+    app.sidebar.radio[0].set_value(SECTIONS[6]).run()
+    previous = app.session_state['risk_simulation']['scores'].copy()
+    app.session_state['data'].loc[0,'technical_test_score'] = 70.
+    app.run()
+    assert not np.array_equal(previous, app.session_state['risk_simulation']['scores'])
+    previous = app.session_state['risk_simulation']['scores'].copy()
+    app.session_state['curves']['technical_test_score'][:,1] = .2
+    app.run()
+    assert not np.array_equal(previous, app.session_state['risk_simulation']['scores'])
+    previous = app.session_state['risk_simulation']['scores'].copy()
+    matrix = app.session_state['matrix'].copy()
+    matrix[0,1], matrix[1,0] = 3, 1/3
+    app.session_state['matrix'] = matrix
+    app.run()
+    assert not np.array_equal(previous, app.session_state['risk_simulation']['scores'])
+    app.session_state['constraints'] = {'technical_test_score': ('min', 80.)}
+    app.run()
+    assert app.session_state['risk_simulation']['scores'].shape[1] != previous.shape[1]
+    assert not app.exception
+    current = app.session_state['risk_simulation']['scores'].copy()
+    app.sidebar.radio[0].set_value(SECTIONS[5]).run()
+    np.testing.assert_array_equal(app.session_state['risk_simulation']['scores'], current)
+
+
+def test_risk_and_conclusion_single_and_tied_baselines():
+    for count in [1, 2]:
+        app = start()
+        data = app.session_state['data'].iloc[:count].copy()
+        if count == 2:
+            data.iloc[1,1:] = data.iloc[0,1:].values
+        app.session_state['data'] = data
+        app.session_state['constraints'] = {}
+        app.session_state['risk_config'] = dict(mode='Uniform', uniform=0, individual=[5]*4, count=100, seed=42)
+        for name in SECTIONS[5:]:
+            app.sidebar.radio[0].set_value(name).run()
+            assert not app.exception
+        np.testing.assert_allclose(app.session_state['risk_simulation']['summary']['First-place frequency'], 1/count)
+        if count == 2:
+            assert any('tied optimal' in x.value for x in app.warning)
+
+
+def test_draw_selection_survives_count_and_candidate_changes():
+    app = start()
+    app.sidebar.radio[0].set_value(SECTIONS[5]).run()
+    app.number_input(key='risk_draw').set_value(1900).run()
+    app.number_input(key='risk_count').set_value(100).run()
+    assert not app.exception
+    assert 1 <= app.number_input(key='risk_draw').value <= 100
+    app.selectbox(key='risk_pair_a').set_value(app.selectbox(key='risk_pair_a').options[-1]).run()
+    app.session_state['constraints'] = {'technical_test_score': ('min', 90.)}
+    app.run()
+    assert not app.exception

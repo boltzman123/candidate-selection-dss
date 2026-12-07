@@ -250,8 +250,7 @@ def sensitivity(utilities, weights, k):
 
 
 def monte_carlo(data, curves, weights, q=.05, count=2000, seed=42):
-    if not np.isfinite(q) or not 0 <= q <= .2:
-        raise ValueError('Uncertainty q must be between 0 and 0.20.')
+    uncertainty = uncertainty_vector(q)
     if not isinstance(count, (int, np.integer)) or not 100 <= count <= 10000:
         raise ValueError('Simulation count must be an integer between 100 and 10,000.')
     base = maut(data, curves, weights)
@@ -259,7 +258,7 @@ def monte_carlo(data, curves, weights, q=.05, count=2000, seed=42):
     values = np.broadcast_to(data[KEYS].to_numpy(), (count, len(data), len(KEYS))).copy()
     for j, c in enumerate(CRITERIA):
         if c.uncertain:
-            values[:, :, j] = np.clip(rng.normal(values[:, :, j], q*(c.upper-c.lower)), c.lower, c.upper)
+            values[:, :, j] = np.clip(rng.normal(values[:, :, j], uncertainty[j]*(c.upper-c.lower)), c.lower, c.upper)
     u = np.stack([utility(values[:, :, j], curves[k]) for j, k in enumerate(KEYS)], axis=2)
     weighted = u * np.asarray(weights)
     scores = weighted.sum(axis=2)
@@ -269,7 +268,8 @@ def monte_carlo(data, curves, weights, q=.05, count=2000, seed=42):
         'Mean simulated score': scores.mean(axis=0), 'Std deviation': scores.std(axis=0, ddof=0),
         '5th percentile': np.quantile(scores, .05, axis=0), '95th percentile': np.quantile(scores, .95, axis=0),
         'First-place frequency': credit.mean(axis=0)})
-    return dict(summary=summary, scores=scores, draw_values=values[0], draw_utilities=u[0],
+    return dict(summary=summary, scores=scores, values=values, utilities=u, contributions=weighted,
+                uncertainty=uncertainty, count=count, seed=seed, draw_values=values[0], draw_utilities=u[0],
                 draw_contributions=weighted[0], draw_scores=scores[0])
 
 
@@ -353,3 +353,65 @@ def sensitivity_overview(utilities, weights):
         except ValueError as exc:
             rows.append(dict(k=k, baseline=float(weights[k]), distance=float('inf'), error=str(exc)))
     return sorted(rows, key=lambda row: (row['distance'], row['k']))
+
+
+def uncertainty_vector(q):
+    """Scalar fraction of full range, or one fraction per uncertain criterion."""
+    keys = [c.key for c in CRITERIA if c.uncertain]
+    if isinstance(q, dict):
+        if set(q) != set(keys):
+            raise ValueError('Specify uncertainty for exactly the four assessment criteria.')
+        values = np.array([q[k] for k in keys], dtype=float)
+    elif np.isscalar(q):
+        values = np.full(len(keys), q, dtype=float)
+    else:
+        values = np.asarray(q, dtype=float)
+    if values.shape != (len(keys),) or not np.isfinite(values).all() or np.any((values < 0) | (values > .2)):
+        raise ValueError('Uncertainty q must be between 0 and 0.20 for each assessment.')
+    return values
+
+
+def simulation_draw(simulation, index):
+    """Inspect an existing zero-indexed draw without resampling."""
+    if not isinstance(index, (int, np.integer)) or not 0 <= index < len(simulation['scores']):
+        raise ValueError('Draw index is outside the simulation.')
+    return dict(values=simulation['values'][index], utilities=simulation['utilities'][index],
+                contributions=simulation['contributions'][index], scores=simulation['scores'][index],
+                ranks=ranks(simulation['scores'][index]))
+
+
+def pairwise_comparison(simulation, a, b):
+    """Paired comparisons using shared scenarios and the ranking absolute tolerance."""
+    scores = simulation['scores']
+    if a == b or not (0 <= a < scores.shape[1] and 0 <= b < scores.shape[1]):
+        raise ValueError('Choose two distinct feasible candidates.')
+    difference = scores[:, a] - scores[:, b]
+    return dict(a_higher=float(np.mean(difference > TOL)),
+                b_higher=float(np.mean(difference < -TOL)),
+                tie=float(np.mean(np.abs(difference) <= TOL)),
+                mean_difference=float(difference.mean()), differences=difference)
+
+
+def decision_summary(base, simulation, weights):
+    """Shared facts for risk and executive views; no presentation or saved stale model."""
+    scores = base['scores']
+    order = np.argsort(-scores, kind='stable')
+    leaders = tuple(np.flatnonzero(base['ranks'] == 1))
+    first = int(order[0])
+    second = int(order[1]) if len(order) > 1 else None
+    summary = simulation['summary']
+    frequency = summary['First-place frequency'].to_numpy()
+    means = summary['Mean simulated score'].to_numpy()
+    frequency_leaders = tuple(np.flatnonzero(frequency.max() - frequency <= TOL))
+    mean_leaders = tuple(np.flatnonzero(means.max() - means <= TOL))
+    alternatives = sorted((i for i in range(len(scores)) if i != first),
+                          key=lambda i: (-frequency[i], -means[i], -scores[i]))
+    alternative = alternatives[0] if alternatives else None
+    overview = sensitivity_overview(base['utilities'], weights)
+    return dict(leaders=leaders, first=first, second=second,
+                gap=float(scores[first]-scores[second]) if second is not None else None,
+                delta=base['contributions'][first]-base['contributions'][second] if second is not None else None,
+                frequency_leaders=frequency_leaders, mean_leaders=mean_leaders,
+                alternative=alternative,
+                pairwise=pairwise_comparison(simulation, first, alternative) if alternative is not None else None,
+                sensitivity=overview, nearest=next((r for r in overview if np.isfinite(r['distance'])), None))

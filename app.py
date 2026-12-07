@@ -9,12 +9,13 @@ import streamlit as st
 from streamlit.components.v1 import declare_component
 from analysis import (CRITERIA, KEYS, SCALE, RI, TOL, ahp, default_curves,
                       maut, monte_carlo, normalized_curve, read_csv, screen,
-                      sensitivity, utility, utility_equation, utility_points, validate_data)
+                      sensitivity, utility, utility_equation, utility_points, validate_data,
+                      simulation_draw, pairwise_comparison, decision_summary)
 
 ROOT = Path(__file__).resolve().parent
 live_utility_editor = declare_component('live_utility_editor', path=str(ROOT/'utility_editor'))
-SECTIONS = ['1 · Decision & screening', '2 · Utility functions', '3 · AHP weights',
-            '4 · MAUT & ranking', '5 · Sensitivity', '6 · Risk & conclusion']
+SECTIONS = ['1 · Decision & Screening', '2 · Utility Functions', '3 · AHP Weights',
+            '4 · MAUT & Ranking', '5 · Sensitivity Analysis', '6 · Risk Analysis', '7 · Conclusion']
 st.set_page_config(page_title='Candidate Selection · Decision Lab', page_icon='⚖', layout='wide')
 
 
@@ -24,8 +25,11 @@ def init():
         st.session_state.update(data=demo, source=demo.copy(), source_label='Synthetic demo',
             curves=default_curves(), methods={k: 'CE' if k == KEYS[0] else 'Linear' for k in KEYS},
             matrix=np.ones((6,6)), constraints={KEYS[0]:('min',60.), KEYS[4]:('min',2.), KEYS[5]:('max',170000.)},
-            reviewed_anchors=None, sensitivity_key=KEYS[0], risk_config=(5,2000,42))
+            reviewed_anchors=None, sensitivity_key=KEYS[0], risk_config=dict(mode='Uniform', uniform=5, individual=[5]*4, count=2000, seed=42))
         st.session_state.reviewed_anchors = anchors_signature()
+    if isinstance(st.session_state.risk_config, tuple):
+        q, count, seed = st.session_state.risk_config
+        st.session_state.risk_config = dict(mode='Uniform', uniform=q, individual=[q]*4, count=count, seed=seed)
 
 
 def anchors_signature():
@@ -294,7 +298,7 @@ if section == SECTIONS[2]:
 result = maut(feasible,st.session_state.curves,w)
 leader_ids = [ids[i] for i in np.flatnonzero(result['ranks']==1)]
 if section in SECTIONS[3:]:
-    if section != SECTIONS[4]:
+    if section == SECTIONS[3]:
         st.info('Baseline leader' + ('s' if len(leader_ids)>1 else '') + ': ' + ', '.join(leader_ids) + ' · Aggregate preference score, not a prediction of employee success.')
     clamped = []
     for key in KEYS:
@@ -354,69 +358,283 @@ if section == SECTIONS[4]:
     from sensitivity_ui import render_sensitivity
     render_sensitivity(result['utilities'], w, ids)
 
-if section == SECTIONS[5]:
-    st.markdown('Assessment uncertainty only: technical, communication, aptitude and interview scores vary independently across candidates and criteria. Experience and annual salary are fixed. Baseline feasibility, weights and utility curves are fixed; eligibility is **not reevaluated** in each draw.')
-    cols = st.columns(3)
-    saved_q, saved_count, saved_seed = st.session_state.risk_config
-    q = cols[0].slider('Uncertainty (% of measurement range)',0,20,saved_q)/100
-    count = int(cols[1].number_input('Simulation draws',min_value=100,max_value=10000,value=saved_count,step=100))
-    seed = int(cols[2].number_input('Random seed',min_value=0,max_value=2147483647,value=saved_seed,step=1))
-    st.session_state.risk_config = (round(q*100),count,seed)
-    st.latex(r'\sigma_j=q(H_j-L_j),\quad X_{ij}\sim N(x_{ij},\sigma_j^2),\quad \tilde X_{ij}=\mathrm{clip}(X_{ij},L_j,H_j)')
-    st.markdown('Here, **L is the lowest allowed raw score (0)** and **H is the highest (100)**, so **H − L = 100 points**. These are the fixed measurement bounds, not the lowest and highest scores among the candidates or the edited utility anchors.')
-    st.latex(rf'\sigma = {q:g}\times(100-0) = {100*q:g}\;\text{{points}}')
-    st.caption('The uncertainty slider sets the standard deviation as a percentage of the full score range. It is a modeling assumption, not an estimate from observed data or a hard ± limit. Each draw is converted through the saved utility curves and combined using the AHP weights.')
-    st.caption('Normal draws outside 0–100 are clipped to the nearest bound. This can shift the simulated mean and creates repeated values at the bounds. The reported standard deviation describes the simulated draws (ddof=0, equivalent to Excel STDEV.P); Excel STDEV uses the sample convention (ddof=1).')
-    simulation = monte_carlo(feasible,st.session_state.curves,w,q,count,seed)
-    st.subheader('Simulation results')
-    st.dataframe(simulation['summary'],hide_index=True,width='stretch')
-    st.caption(f'First-place frequency splits one unit of credit equally among scores within {TOL:g} of the draw maximum. Frequencies sum to 1.')
-    with st.expander('Illustrative first draw: values → utilities → weighted contributions → scores'):
-        st.write('Sampled raw values')
-        table(simulation['draw_values'],ids=ids)
-        st.write('Utilities from the saved piecewise-linear functions')
-        table(simulation['draw_utilities'],ids=ids)
-        st.write('Multiply each column by its saved AHP weight')
-        table([w],ids=['w'])
-        table(simulation['draw_contributions'],ids=ids)
-        table({'candidate_id':ids,'Draw score':simulation['draw_scores']},columns=['candidate_id','Draw score'])
-        st.write(f"Example {ids[0]}: " + ' + '.join(f'{v:.6f}' for v in simulation['draw_contributions'][0]) + f" = {simulation['draw_scores'][0]:.6f} (full precision internally).")
-    st.subheader('How much can each candidate’s score vary?')
-    st.write('Each colored line shows one candidate’s final utility scores across the simulations. Scores farther to the right are better. The height shows the percentage of simulations in each small score range.')
-    # Bin summaries keep plotting small even with 10,000 draws and 30 candidates.
+# Sections 6–7 share one configuration and one simulation keyed by the entire model.
+LABELS = ['Technical test', 'Communication', 'Aptitude', 'Interview', 'Experience', 'Salary']
+
+
+def risk_configuration():
+    config = st.session_state.risk_config.copy()
+    config['individual'] = list(config['individual'])
+    st.subheader('Monte Carlo simulation configuration')
+    mode = st.radio('Assessment uncertainty', ['Uniform', 'Individual'],
+                    index=['Uniform', 'Individual'].index(config['mode']), key='risk_mode', horizontal=True,
+                    format_func=lambda x: x + (' uncertainty across criteria' if x == 'Uniform' else ' uncertainty for each criterion'))
+    config['mode'] = mode
+    if mode == 'Uniform':
+        config['uniform'] = st.slider('Standard deviation (% of full measurement range)', 0, 20,
+                                      config['uniform'], key='risk_uniform')
+    else:
+        for j, col in enumerate(st.columns(4)):
+            config['individual'][j] = col.slider(LABELS[j] + ' uncertainty (%)', 0, 20,
+                                                 config['individual'][j], key='risk_q_'+str(j))
+    st.caption('Uncertainty means standard deviation, not maximum possible error. For example, 5% of a 0–100 scale means a standard deviation of 5 points. Experience and salary remain fixed.')
+    with st.expander('Advanced settings'):
+        config['count'] = int(st.number_input('Simulation draws', 100, 10000, config['count'], 100, key='risk_count'))
+        config['seed'] = int(st.number_input('Random seed', 0, 2147483647, config['seed'], 1, key='risk_seed'))
+    st.session_state.risk_config = config
+
+
+def current_simulation():
+    config = st.session_state.risk_config
+    q = tuple(v/100 for v in (config['individual'] if config['mode'] == 'Individual' else [config['uniform']]*4))
+    signature = (tuple(ids), feasible[KEYS].to_numpy().tobytes(), tuple(w),
+                 tuple((k, st.session_state.curves[k].tobytes()) for k in KEYS), q, config['count'], config['seed'])
+    if st.session_state.get('risk_signature') != signature:
+        st.session_state.risk_simulation = monte_carlo(feasible, st.session_state.curves, w, q, config['count'], config['seed'])
+        st.session_state.risk_signature = signature
+    return st.session_state.risk_simulation
+
+
+def candidate_names(indices):
+    return ', '.join(ids[i] for i in indices)
+
+
+def risk_assumptions(sim):
+    st.caption('Saved assessment standard deviations: ' + ' · '.join(
+        f'{LABELS[j]} {q:.0%} of range' for j, q in enumerate(sim['uncertainty'])) +
+        f". {sim['count']:,} simulations · seed {sim['seed']}. Independent assessment errors; fixed experience, salary, weights and utility functions. Baseline eligibility is not reevaluated.")
+
+
+def simulation_interpretation(facts):
+    first = facts['first']
+    frequency_names = candidate_names(facts['frequency_leaders'])
+    mean_names = candidate_names(facts['mean_leaders'])
+    return (f"Baseline candidate {ids[first]} " +
+            ('remains among the most frequent winners' if first in facts['frequency_leaders'] else 'is not the most frequent winner') +
+            f" (highest first-place frequency: {frequency_names}) and " +
+            ('remains among the candidates with the highest mean score' if first in facts['mean_leaders'] else 'does not have the highest mean score') +
+            f" (highest mean: {mean_names}). These describe different aspects of simulated outcomes; neither replaces the baseline preference ranking.")
+
+
+def preference_interpretation(facts):
+    row = facts['nearest']
+    if row is None:
+        return 'No decision-switching boundary occurs in the available one-criterion sweeps from 0% to 100%, with the remaining weights rescaled proportionally.'
+    event = row['nearest']
+    text = (f"Across all six criteria, the nearest change in the optimal set occurs for {LABELS[row['k']]}: "
+            f"from the original weight {row['baseline']:.2%} to {event['t']:.2%}, a change of {row['distance']*100:.2f} percentage points. ")
+    if event['t'] in (0., 1.):
+        return text + f"At that endpoint, {candidate_names(event['at'])} is optimal; there is no weight beyond the allowed domain."
+    for side, direction in [('left', 'Decreasing'), ('right', 'Increasing')]:
+        if (side == 'left' and event['t'] <= row['baseline']+1e-14 or
+                side == 'right' and event['t'] >= row['baseline']-1e-14):
+            text += f"{direction} beyond the boundary makes {candidate_names(event[side])} optimal. "
+    return text + 'Other weights change proportionally; this is a change in preferences, not candidate data.'
+
+
+def render_risk(sim, facts, colors):
+    st.divider()
+    st.subheader('How the simulation works')
+    st.markdown('**Original candidate values → Random sampling → Utility functions → Weighted aggregation → Candidate ranking**')
+    st.caption('Each draw represents one possible set of assessment values. Every candidate is evaluated in the same draw using the saved model.')
+    with st.expander('Explore an individual simulation draw'):
+        draw_number = int(st.number_input('Draw number', 1, sim['count'], 1, key='risk_draw'))
+        draw = simulation_draw(sim, draw_number-1)
+        chosen = st.selectbox('Inspect candidate', ids, key='draw_candidate')
+        i = ids.index(chosen)
+        st.dataframe(pd.DataFrame({'Criterion': LABELS, 'Original value': feasible.iloc[i][KEYS].to_numpy(),
+            'Sampled value (after clipping)': draw['values'][i], 'Utility': draw['utilities'][i],
+            'Weight': w, 'Weighted contribution': draw['contributions'][i]}), hide_index=True, width='stretch')
+        st.write(f"{chosen} aggregate utility: **{draw['scores'][i]:.6f}** · rank **{draw['ranks'][i]}**")
+        st.dataframe(pd.DataFrame({'Candidate': ids, 'Aggregate utility': draw['scores'], 'Rank': draw['ranks']})
+                     .sort_values('Rank', kind='stable'), hide_index=True, width='stretch')
+    st.divider()
+    st.subheader('Monte Carlo results overview')
+    first = facts['first']
+    summary = sim['summary']
+    st.write(f"**Baseline optimal: {candidate_names(facts['leaders'])}** · aggregate utility **{result['scores'][first]:.6f}**")
+    for i in facts['leaders']:
+        st.write(f"{ids[i]} simulated first-place frequency: **{summary.iloc[i]['First-place frequency']:.1%}**")
+    cols = st.columns(2)
+    cols[0].metric('Highest first-place frequency', candidate_names(facts['frequency_leaders']))
+    cols[1].metric('Highest mean simulated score', candidate_names(facts['mean_leaders']))
+    st.write(simulation_interpretation(facts))
+    st.divider()
+    st.subheader('Simulated score distributions and percentile intervals')
+    selected = st.multiselect('Candidates to compare', ids,
+                              default=[ids[i] for i in dict.fromkeys([first] + ([facts['alternative']] if facts['alternative'] is not None else []))],
+                              key='risk_compare')
     fig = go.Figure()
-    edges = np.linspace(0,1,51)
-    for i,identifier in enumerate(ids):
-        counts,_ = np.histogram(simulation['scores'][:,i],bins=edges)
-        ranges = [f'{low:.2f} ≤ score {"≤" if j == len(counts)-1 else "<"} {high:.2f}'
-                  for j,(low,high) in enumerate(zip(edges[:-1],edges[1:]))]
-        fig.add_trace(go.Scatter(x=(edges[:-1]+edges[1:])/2,y=counts/count,mode='lines',name=identifier,
-            customdata=list(zip(ranges,counts.tolist())),
-            hovertemplate='%{customdata[0]}<br>%{y:.1%} of simulations<br>%{customdata[1]:,.0f} simulations<extra>%{fullData.name}</extra>'))
-    fig.update_layout(xaxis_title='Final utility score (higher is better)',
-                      yaxis_title='Simulations in each score range', yaxis_tickformat='.0%',
-                      legend_title_text='Candidate')
-    st.plotly_chart(fig,use_container_width=True)
-    st.info('How to read this chart: a height of 20% around a score of 0.43 means about 20 out of every 100 simulations produced a score between 0.42 and 0.44. A taller peak means scores are more concentrated there; a wider spread means more uncertainty about the score.')
-    st.caption('This is a histogram shown with connected lines. Each score range is 0.02 wide. Overlapping lines show overlapping possible scores; use the chart below to see how often each candidate finishes first.')
-    st.subheader('How often does each candidate finish first?')
-    st.write('In each simulation, we compare the candidates’ final scores. A higher bar means the candidate finishes first more often under the selected uncertainty assumptions. Tied candidates share first-place credit equally.')
-    wins_fig = px.bar(simulation['summary'],x='candidate_id',y='First-place frequency',
-                      labels={'candidate_id':'Candidate','First-place frequency':'Share of first-place credit'},
-                      text=simulation['summary']['First-place frequency'].map(lambda value: f'{value:.1%}'))
-    wins_fig.update_traces(hovertemplate='%{x}<br>First-place credit: %{y:.1%}<extra></extra>')
-    wins_fig.update_layout(yaxis_tickformat='.0%')
-    st.plotly_chart(wins_fig,use_container_width=True)
-    st.subheader('Conclusion under the saved assumptions')
-    st.write('Baseline leader(s): ' + ', '.join(leader_ids))
-    for i in np.flatnonzero(result['ranks']==1):
-        st.write(f"{ids[i]}: baseline {result['scores'][i]:.6f}; simulated first-place credit {simulation['summary'].iloc[i]['First-place frequency']:.1%}.")
-    if len(ids)>1:
-        order = np.argsort(-result['scores'],kind='stable')
-        delta = result['contributions'][order[0]]-result['contributions'][order[1]]
-        st.write(f'Trade-offs against {ids[order[1]]}:')
-        table({'Criterion':KEYS,'Contribution advantage of '+ids[order[0]]:delta},columns=['Criterion','Contribution advantage of '+ids[order[0]]])
-    k = KEYS.index(st.session_state.sensitivity_key)
-    st.write('Weight sensitivity for ' + KEYS[k])
-    show_sensitivity(sensitivity(result['utilities'],w,k),ids)
-    st.info('Simulation measures robustness to the stated assumptions, not the probability of future employee success. Results are aggregate preference scores; the simulated mean is not labeled expected utility because the required risk-utility and independence assumptions have not been established.')
+    for name in selected:
+        i = ids.index(name)
+        fig.add_trace(go.Histogram(x=sim['scores'][:,i], histnorm='probability', name=name,
+            xbins=dict(start=0, end=1, size=.02), opacity=.35, marker_color=colors[name],
+            marker_line=dict(color=colors[name], width=2 if i in facts['leaders'] else 0),
+            hovertemplate='Score bin: %{x:.2f}<br>Share of draws: %{y:.1%}<extra>%{fullData.name}</extra>'))
+        row = summary.iloc[i]
+        for field, symbol, ypos in [('Baseline score','diamond',-.035), ('Mean simulated score','circle',-.07)]:
+            fig.add_trace(go.Scatter(x=[row[field]], y=[ypos], mode='markers', name=name+' · '+field,
+                marker=dict(symbol=symbol, size=10, color=colors[name]), showlegend=False,
+                hovertemplate=f'{name} · {field}: %{{x:.6f}}<extra></extra>'))
+    fig.update_layout(barmode='overlay', xaxis_title='Aggregate utility score (higher is better)',
+                      yaxis_title='Share of simulation draws per 0.02-wide bin', yaxis_tickformat='.0%', height=400)
+    st.plotly_chart(fig, use_container_width=True, key='risk_distribution')
+    st.caption('Diamonds below the axis mark baseline scores; circles mark simulated means. Baseline optimal candidates have outlined bars. Select fewer candidates to inspect overlap; hover markers for exact scores.')
+    interval = go.Figure()
+    for i, name in enumerate(ids):
+        row = summary.iloc[i]
+        interval.add_trace(go.Scatter(x=[row['5th percentile'], row['95th percentile']], y=[name, name],
+            mode='lines+markers', line=dict(color=colors[name], width=6 if i in facts['leaders'] else 3),
+            marker=dict(symbol='line-ns', size=12), showlegend=False,
+            hovertemplate=f'{name} · 5th–95th percentile endpoint: %{{x:.6f}}<extra></extra>'))
+    for field, symbol in [('Baseline score', 'diamond'), ('Mean simulated score', 'circle')]:
+        interval.add_trace(go.Scatter(x=summary[field], y=ids, mode='markers', name=field,
+            marker=dict(symbol=symbol, size=11, color=[colors[n] for n in ids], line=dict(color='white', width=1)),
+            hovertemplate='%{y}<br>'+field+': %{x:.6f}<extra></extra>'))
+    interval.update_layout(xaxis_title='Aggregate utility score', yaxis_title='Feasible candidate',
+                           yaxis_autorange='reversed', height=max(300, 36*len(ids)+120))
+    st.plotly_chart(interval, use_container_width=True, key='risk_intervals')
+    st.caption('Lines span the 5th–95th percentiles: simulated outcome variability, not statistical confidence intervals. Thicker lines identify baseline optimal candidates. Overlap alone does not determine which candidate wins in a shared draw.')
+    st.divider()
+    st.subheader('First-place frequency')
+    ordered = summary.sort_values('First-place frequency', ascending=False, kind='stable')
+    wins = go.Figure(go.Bar(x=ordered['First-place frequency'], y=ordered.candidate_id, orientation='h',
+        marker=dict(color=[colors[n] for n in ordered.candidate_id],
+                    line=dict(color='#172b4d', width=[3 if n in leader_ids else 0 for n in ordered.candidate_id])),
+        text=[f'{v:.1%}' for v in ordered['First-place frequency']], textposition='outside', cliponaxis=False,
+        hovertemplate='%{y}<br>First-place credit: %{x:.2%}<extra></extra>'))
+    wins.update_layout(xaxis=dict(title='Share of first-place credit', tickformat='.0%', range=[0,1.12]),
+                       yaxis=dict(title='Candidate', autorange='reversed'), height=max(300, 35*len(ids)+100))
+    st.plotly_chart(wins, use_container_width=True, key='risk_wins')
+    st.write(simulation_interpretation(facts).split(' and ')[0] + '.')
+    st.caption(f'Outlined bars identify baseline optimal candidates. Ties within {TOL:g} share one unit of first-place credit equally. This is not the probability of actual employee success.')
+    st.divider()
+    st.subheader('Pairwise candidate comparison')
+    if len(ids) == 1:
+        st.info('Only one feasible candidate; pairwise comparison requires two.')
+    else:
+        cols = st.columns(2)
+        a = cols[0].selectbox('Candidate A', ids, index=first, key='risk_pair_a')
+        b = cols[1].selectbox('Candidate B', [n for n in ids if n != a], key='risk_pair_b')
+        pair = pairwise_comparison(sim, ids.index(a), ids.index(b))
+        bar = go.Figure()
+        for label, value, color in [(a+' higher',pair['a_higher'],colors[a]), ('Tie',pair['tie'],'#aab2bd'), (b+' higher',pair['b_higher'],colors[b])]:
+            bar.add_trace(go.Bar(x=[value], y=['Shared draws'], name=label, orientation='h', marker_color=color,
+                                text=[f'{value:.1%}'], hovertemplate=label+': %{x:.2%}<extra></extra>'))
+        bar.update_layout(barmode='stack', xaxis=dict(range=[0,1], tickformat='.0%', title='Simulated probability'), height=190)
+        st.plotly_chart(bar, use_container_width=True, key='risk_pair_probabilities')
+        st.write(f"{a} higher: **{pair['a_higher']:.1%}** · {b} higher: **{pair['b_higher']:.1%}** · tie: **{pair['tie']:.1%}** · mean difference: **{pair['mean_difference']:+.6f}**")
+        difference = go.Figure(go.Histogram(x=pair['differences'], histnorm='probability', nbinsx=50,
+            marker_color=colors[a], hovertemplate='Utility difference: %{x:.4f}<br>Share of draws: %{y:.1%}<extra></extra>'))
+        difference.add_vline(x=0, line_color='#172b4d', line_dash='dash')
+        difference.update_layout(xaxis_title=f'D(s) = U({a}) − U({b}) · negative favors {b}, positive favors {a}',
+                                  yaxis_title='Share of simulation draws', yaxis_tickformat='.0%', height=320)
+        st.plotly_chart(difference, use_container_width=True, key='risk_pair_difference')
+        st.caption(f'Both candidates use the same simulation draws. |D(s)| ≤ {TOL:g} is a numerical tie.')
+    st.divider()
+    with st.expander('Mathematical methodology'):
+        st.markdown('Assessment errors are independent across candidates, criteria and draws. Weights and utility functions stay fixed. Baseline eligibility is not reevaluated during simulations. Experience and salary are unchanged.')
+        st.latex(r'\sigma_j=q_j(H_j-L_j),\quad X_{ij}^{(s)}\sim N(x_{ij},\sigma_j^2),\quad \tilde X_{ij}^{(s)}=\mathrm{clip}(X_{ij}^{(s)},L_j,H_j)')
+        st.write('Assessment measurement bounds are L = 0 and H = 100, regardless of candidate values or utility anchors. Clipping places out-of-range draws at the nearest bound; it can shift means and create mass at the bounds. The normal distribution is not truncated and resampled.')
+        st.latex(r'U_i^{(s)}=\sum_{j=1}^{6}w_j u_j(\tilde X_{ij}^{(s)})')
+        st.write('Saved piecewise-linear utilities interpolate between knots and use the nearest endpoint utility outside their reference range. Each trial ranks these weighted sums. The saved seed reproduces the same draws for the same inputs.')
+        st.latex(r'\bar U_i=\frac1S\sum_s U_i^{(s)},\quad SD_i=\sqrt{\frac1S\sum_s(U_i^{(s)}-\bar U_i)^2}')
+        st.write('The standard deviation uses ddof = 0. Percentiles use linearly interpolated empirical quantiles at 0.05 and 0.95.')
+        st.latex(r'M_s=\{i:\max_k U_k^{(s)}-U_i^{(s)}\leq\epsilon\},\quad f_i=\frac1S\sum_s\frac{\mathbf1(i\in M_s)}{|M_s|}')
+        st.latex(r'p_A=\frac1S\sum_s\mathbf1(D^{(s)}>\epsilon),\quad p_B=\frac1S\sum_s\mathbf1(D^{(s)}<-\epsilon),\quad p_T=\frac1S\sum_s\mathbf1(|D^{(s)}|\leq\epsilon)')
+        st.caption(f'ε = {TOL:g}; D(s) = U_A(s) − U_B(s). The mean difference is the arithmetic average of D(s). Finite simulation frequencies depend on the count and seed; they describe the stated model, not employee performance.')
+        st.dataframe(sim['summary'], hide_index=True, width='stretch')
+
+
+def render_conclusion(sim, facts, colors):
+    first, second = facts['first'], facts['second']
+    st.subheader('Final decision')
+    st.markdown(f"### Baseline optimal: {candidate_names(facts['leaders'])}")
+    st.write(f"Aggregate utility: **{result['scores'][first]:.6f}**" +
+             (f" · Closest baseline competitor: **{ids[second]}** · Utility difference: **{facts['gap']:.6f}**" if second is not None else ' · No feasible competitor.'))
+    if len(facts['leaders']) > 1:
+        st.warning('The baseline has tied optimal candidates within numerical tolerance. There is no unique recommendation; the comparison below uses the highest numerical score as a reference only.')
+    st.caption('The baseline recommendation uses saved assessments and preferences. Simulated rankings below describe uncertainty scenarios separately.')
+    st.divider()
+    st.subheader('Decision validity')
+    cr = result_ahp['cr']
+    st.write(f"**{len(st.session_state.data)}** evaluated · **{len(ids)}** satisfy mandatory constraints · **{len(st.session_state.data)-len(ids)}** excluded. "
+             f"AHP Consistency Ratio: **{cr:.2%}** (threshold ≤ 10%).")
+    if cr <= .1:
+        st.write('The importance judgments satisfy the consistency threshold. This checks internal coherence, not the accuracy of candidate assessments.')
+    else:
+        st.warning('The importance judgments fail the consistency threshold. This recommendation is conditional on inconsistent preferences; review the AHP comparisons before relying on it.')
+    st.divider()
+    st.subheader('Why this candidate?')
+    advantage_text = 'There is no feasible competitor to establish a comparative advantage.'
+    if second is not None:
+        delta = facts['delta']
+        fig = go.Figure(go.Bar(x=delta, y=LABELS, orientation='h',
+            marker_color=[colors[ids[first]] if d >= 0 else colors[ids[second]] for d in delta],
+            text=[f'{d:+.4f}' for d in delta], textposition='outside', cliponaxis=False,
+            hovertemplate='%{y}<br>Weighted contribution difference: %{x:+.6f}<extra></extra>'))
+        fig.add_vline(x=0, line_color='#172b4d')
+        fig.update_layout(xaxis_title=f'Weighted contribution difference · {ids[first]} minus {ids[second]}',
+                           yaxis_autorange='reversed', height=340, margin=dict(r=70))
+        st.plotly_chart(fig, use_container_width=True, key='conclusion_advantages')
+        positive = sorted([j for j in range(len(KEYS)) if delta[j] > TOL], key=lambda j: -delta[j])
+        negative = sorted([j for j in range(len(KEYS)) if delta[j] < -TOL], key=lambda j: delta[j])
+        advantage_text = (f"{ids[first]}'s largest weighted advantages over {ids[second]} are " +
+                          ', '.join(f'{LABELS[j]} ({delta[j]:+.4f})' for j in positive[:2]) + '.' if positive else
+                          f'{ids[first]} has no positive criterion contribution difference beyond tolerance.')
+        if negative:
+            advantage_text += ' The main trade-offs favor the competitor on ' + ', '.join(f'{LABELS[j]} ({delta[j]:+.4f})' for j in negative[:2]) + '.'
+        st.caption('Positive values favor the baseline reference candidate; negative values favor its competitor. Each difference is weight × (utility A − utility B); their sum equals the score gap.')
+    st.write(advantage_text)
+    st.divider()
+    st.subheader('Robustness to preference changes')
+    preference_text = preference_interpretation(facts)
+    st.write(preference_text)
+    st.divider()
+    st.subheader('Robustness under Monte Carlo simulation')
+    risk_assumptions(sim)
+    for i in facts['leaders']:
+        row = sim['summary'].iloc[i]
+        st.write(f"**{ids[i]}** · first-place frequency **{row['First-place frequency']:.1%}** · mean **{row['Mean simulated score']:.6f}** · 5th–95th percentiles **{row['5th percentile']:.6f}–{row['95th percentile']:.6f}**.")
+    st.caption('Percentile intervals show simulated outcome variability, not confidence intervals. Tied first places receive fractional credit.')
+    st.write(simulation_interpretation(facts))
+    alternative_text = 'There are no other feasible candidates to compare.'
+    alternative = facts['alternative']
+    if alternative is not None:
+        pair = facts['pairwise']
+        alternative_text = (f"The strongest alternative to {ids[first]} by first-place frequency (then mean score) is **{ids[alternative]}**. "
+                            f"In shared draws, {ids[first]} outscores it in **{pair['a_higher']:.1%}**, it outscores {ids[first]} in **{pair['b_higher']:.1%}**, and **{pair['tie']:.1%}** are ties.")
+    st.write(alternative_text)
+    st.divider()
+    st.subheader('Final assessment')
+    st.write((f"{ids[first]} is preferred under the saved baseline model. " if len(facts['leaders']) == 1 else
+              f"{candidate_names(facts['leaders'])} share the baseline optimum; these results do not support a unique selection. ") + advantage_text)
+    nearest = facts['nearest']
+    if nearest is not None:
+        st.write(f"Reconsider the preference ranking if {LABELS[nearest['k']]} reaches the {nearest['nearest']['t']:.2%} switching boundary described above.")
+    else:
+        st.write('No tested one-criterion preference sweep changes the optimal set.')
+    if alternative is not None:
+        row = sim['summary'].iloc[first]
+        st.write(f"The baseline reference receives {row['First-place frequency']:.1%} of simulated first-place credit. "
+                 f"Keep {ids[alternative]} under consideration: it outscores {ids[first]} in {facts['pairwise']['b_higher']:.1%} of shared draws.")
+        other_mean = [i for i in facts['mean_leaders'] if i not in (first, alternative)]
+        if other_mean:
+            st.write(f"Also consider {candidate_names(other_mean)}, which shares or achieves the highest simulated mean score.")
+    else:
+        st.write('First-place frequency is 100% by construction with a single feasible candidate; it provides no evidence of comparative stability.')
+    if cr > .1:
+        st.write('Resolve the inconsistent importance judgments before treating this as a final recommendation.')
+    st.caption('These conclusions are conditional on the saved data, constraints and preferences. Monte Carlo outcomes describe stability under modeled assessment errors, not the probability of actual employee success.')
+
+
+if section in SECTIONS[5:]:
+    if section == SECTIONS[5]:
+        risk_configuration()
+    simulation = current_simulation()
+    facts = decision_summary(result, simulation, w)
+    colors = {name: px.colors.qualitative.Alphabet[i % 26] for i, name in enumerate(ids)}
+    if section == SECTIONS[5]:
+        render_risk(simulation, facts, colors)
+    else:
+        render_conclusion(simulation, facts, colors)

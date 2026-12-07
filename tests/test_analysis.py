@@ -367,3 +367,76 @@ def test_switch_boundary_includes_boundary_only_candidate():
     assert event == dict(t=.5,left=(1,),right=(0,),at=(0,1,2))
     assert s['upper_distance'] == .25
     assert s['lower_distance'] is None
+
+
+def test_individual_uncertainty_sampling_draws_and_fixed_fields(data):
+    from analysis import simulation_draw
+    data = data.iloc[:3]
+    q = dict(zip(KEYS[:4], [0., .05, .1, .2]))
+    sim = monte_carlo(data, default_curves(), np.ones(6)/6, q=q, count=100, seed=17)
+    rng = np.random.default_rng(17)
+    expected = np.broadcast_to(data[KEYS].to_numpy(), (100,3,6)).copy()
+    for j in range(4):
+        expected[:,:,j] = np.clip(rng.normal(expected[:,:,j], q[KEYS[j]]*100), 0, 100)
+    np.testing.assert_array_equal(sim['values'], expected)
+    for index in [0, 37, 99]:
+        draw = simulation_draw(sim, index)
+        np.testing.assert_array_equal(draw['values'], expected[index])
+        np.testing.assert_allclose(draw['contributions'].sum(axis=1), sim['scores'][index])
+        np.testing.assert_array_equal(draw['ranks'], ranks(sim['scores'][index]))
+    with pytest.raises(ValueError):
+        simulation_draw(sim, 100)
+    repeat = monte_carlo(data, default_curves(), np.ones(6)/6, q=q, count=100, seed=17)
+    np.testing.assert_array_equal(sim['scores'], repeat['scores'])
+    uniform = monte_carlo(data, default_curves(), np.ones(6)/6, q=.05, count=100)
+    individual = monte_carlo(data, default_curves(), np.ones(6)/6, q=[.05]*4, count=100)
+    np.testing.assert_array_equal(uniform['values'], individual['values'])
+
+
+@pytest.mark.parametrize('q', [[.1]*3, [.1,.1,.1,.3], [0,0,0,np.nan], {'technical_test_score': .05}])
+def test_invalid_individual_uncertainty(data, q):
+    with pytest.raises(ValueError):
+        monte_carlo(data, default_curves(), np.ones(6)/6, q=q, count=100)
+
+
+def test_pairwise_tolerance_and_shared_draws():
+    from analysis import pairwise_comparison
+    scores = np.array([[.8,.2],[.2,.8],[.5,.5],[.5,.5+TOL/2]])
+    pair = pairwise_comparison({'scores': scores}, 0, 1)
+    assert pair['a_higher'] == .25
+    assert pair['b_higher'] == .25
+    assert pair['tie'] == .5
+    assert pair['mean_difference'] == pytest.approx((scores[:,0]-scores[:,1]).mean())
+    reverse = pairwise_comparison({'scores': scores}, 1, 0)
+    np.testing.assert_array_equal(pair['differences'], -reverse['differences'])
+    assert pair['a_higher']+pair['b_higher']+pair['tie'] == 1
+    with pytest.raises(ValueError):
+        pairwise_comparison({'scores': scores}, 0, 0)
+
+
+def test_decision_summary_single_tied_and_all_criteria(data):
+    from analysis import decision_summary, sensitivity_overview
+    w, curves = np.ones(6)/6, default_curves()
+    for size in [1, 2]:
+        subset = data.iloc[:size].copy()
+        if size == 2:
+            subset.iloc[1,1:] = subset.iloc[0,1:].values
+        base = maut(subset, curves, w)
+        sim = monte_carlo(subset, curves, w, q=[0]*4, count=100)
+        facts = decision_summary(base, sim, w)
+        assert len(facts['leaders']) == size
+        assert len(facts['sensitivity']) == 6
+        assert facts['nearest'] is None
+        np.testing.assert_allclose(sim['summary']['First-place frequency'], 1/size)
+        np.testing.assert_allclose(sim['summary']['5th percentile'], base['scores'])
+        if size == 1:
+            assert facts['second'] is facts['pairwise'] is None
+        else:
+            assert facts['gap'] == 0 and facts['pairwise']['tie'] == 1
+    base = maut(data, curves, w)
+    sim = monte_carlo(data, curves, w, count=100)
+    facts = decision_summary(base, sim, w)
+    expected = sensitivity_overview(base['utilities'], w)[0]
+    assert facts['nearest']['k'] == expected['k']
+    assert facts['nearest']['distance'] == expected['distance']
+    assert facts['delta'].sum() == pytest.approx(facts['gap'])
