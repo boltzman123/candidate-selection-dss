@@ -10,16 +10,16 @@ svg{width:100%;height:auto;max-height:370px;display:block;overflow:visible}text{
 #controls{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:18px;margin:18px 8px 8px}
 label{display:block;margin-bottom:6px}output{display:block;color:var(--accent);font-variant-numeric:tabular-nums;font-size:20px;margin:4px 0}
 input{width:100%;accent-color:var(--accent);cursor:ew-resize}.note{color:var(--muted);font-size:12px;margin:8px 0;min-height:18px}
-.hint{color:var(--muted);margin:8px;font-size:13px}.fixed{font-size:20px;margin:4px 0}
+.hint{color:var(--muted);margin:8px;font-size:13px}
 @media(max-width:640px){#controls{grid-template-columns:repeat(3,minmax(0,1fr))}text{font-size:16px}}
 </style></head><body>
-<svg id="graph" viewBox="0 0 1000 350" role="img" aria-label="Interactive utility curve. Drag the four interior points vertically or use the sliders below.">
+<svg id="graph" viewBox="0 0 1000 350" role="img" aria-label="Interactive utility curve. Drag any of the six points vertically or use the sliders below.">
 <g id="axes"></g><polyline id="curve" fill="none" stroke="#137c80" stroke-width="3"/>
 <g id="points"></g><g id="candidates"></g>
 <text id="x-label" x="520" y="341" text-anchor="middle">Normalized feature value</text>
 <text transform="translate(17 165) rotate(-90)" text-anchor="middle">Utility</text>
 </svg>
-<p class="hint">Drag a point or slider to see the curve change as you move. Worst = 0 and best = 1 stay fixed.</p>
+<p class="hint">Drag any point or slider, including both endpoints, to change its utility between 0 and 1. Horizontal positions stay fixed.</p>
 <div id="controls"></div>
 <section id="equation-section"><strong>Final utility function</strong><p class="note" id="normalization"></p>
 <div id="equation" aria-label="Piecewise utility equation"></div>
@@ -57,7 +57,7 @@ function render(){
  const equation=document.querySelector('#equation');
  equation.replaceChildren(...rows.flatMap(([formula,range],i)=>{const left=document.createElement('span'),right=document.createElement('span');left.textContent=(i===0?'u(x) ≈ ':'       ')+formula;right.textContent=range;return [left,right];}));
 }
-function update(i,v){if(i===0||i===5)return;values[i]=clamp(v);if(frame===null)frame=requestAnimationFrame(render);}
+function update(i,v){values[i]=clamp(v);if(frame===null)frame=requestAnimationFrame(render);}
 function commit(){if(frame!==null){cancelAnimationFrame(frame);render();}send('streamlit:setComponentValue',{value:{criterion:args.criterion,values:[...values],revision:++revision},dataType:'json'});}
 function build(){
  document.querySelector('#x-label').textContent=args.feature_name+' (normalized)';
@@ -68,10 +68,9 @@ function build(){
   element('line',{x1:60,x2:970,y1:py(v),y2:py(v),stroke:'var(--grid)'},axes);
   element('text',{x:48,y:py(v)+4,'text-anchor':'end'},axes).textContent=v.toFixed(1);
   element('text',{x:px(v),y:322,'text-anchor':'middle'},axes).textContent=v.toFixed(1);
-  const circle=element('circle',{cx:px(v),cy:py(values[i]),r:i===0||i===5?5:9,fill:'#137c80','data-point':i},document.querySelector('#points'));
+  const circle=element('circle',{cx:px(v),cy:py(values[i]),r:9,fill:'#137c80','data-point':i},document.querySelector('#points'));
   const cell=document.createElement('div');document.querySelector('#controls').appendChild(cell);
   const label=document.createElement('label');label.textContent=`x = ${v.toFixed(1)}`;cell.appendChild(label);
-  if(i>0&&i<5){
    circle.classList.add('point');circle.setAttribute('tabindex','0');circle.setAttribute('role','slider');circle.setAttribute('aria-label',`Graph point x = ${v.toFixed(1)}`);circle.setAttribute('aria-valuemin','0');circle.setAttribute('aria-valuemax','1');circle.setAttribute('aria-orientation','vertical');
    const output=document.createElement('output');output.dataset.index=i;cell.appendChild(output);
    const input=document.createElement('input');input.type='range';input.min='0';input.max='1';input.step='.001';input.dataset.index=i;input.id=`utility-${i}`;label.htmlFor=input.id;cell.appendChild(input);
@@ -81,7 +80,6 @@ function build(){
    circle.addEventListener('pointermove',e=>{if(active!==i)return;const p=new DOMPoint(e.clientX,e.clientY).matrixTransform(svg.getScreenCTM().inverse());update(i,Math.round(clamp((300-p.y)/270)*1000)/1000);});
    for(const event of ['pointerup','pointercancel'])circle.addEventListener(event,e=>{if(active===i){active=null;commit();if(circle.hasPointerCapture(e.pointerId))circle.releasePointerCapture(e.pointerId);}});
    circle.addEventListener('keydown',e=>{if(['ArrowUp','ArrowRight','ArrowDown','ArrowLeft','Home','End'].includes(e.key)){e.preventDefault();update(i,e.key==='Home'?0:e.key==='End'?1:values[i]+(['ArrowUp','ArrowRight'].includes(e.key)?.01:-.01));commit();}});
-  }else{const fixed=document.createElement('div');fixed.className='fixed';fixed.textContent=`${values[i].toFixed(1)} · ${values[i]===0?'Worst':'Best'}`;cell.appendChild(fixed);}
   const raw=document.createElement('p');raw.className='note';raw.textContent=`${(args.lower+v*(args.upper-args.lower)).toLocaleString(undefined,{maximumFractionDigits:0})} ${args.unit}`;cell.appendChild(raw);
  }
  for(const candidate of args.candidates){const group=element('g',{'data-candidate':'true'},document.querySelector('#candidates'));element('path',{d:'M 0 -8 L 8 0 L 0 8 L -8 0 Z',fill:'#db6b00',stroke:'white','stroke-width':2},group);element('title',{},group);

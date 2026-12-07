@@ -182,13 +182,21 @@ def test_nonmonotone_normalized_curve_uses_raw_units(data):
 
 
 @pytest.mark.parametrize('benefit,values', [
-    (True, [.2,.8,.3,.9,.4,1]), (True, [0,.8,.3,.9,.4,.9]),
-    (False, [0,.8,.3,.9,.4,1]), (True, [0,-.1,.3,.9,.4,1]),
+    (True, [-.2,.8,.3,.9,.4,1]), (False, [0,.8,.3,.9,.4,1.1]),
+    (True, [0,-.1,.3,.9,.4,1]),
     (True, [0,.8,1.1,.9,.4,1]), (True, [0,.8,float('nan'),.9,.4,1])])
 def test_normalized_curve_rejects_invalid_utilities(benefit, values):
     from analysis import normalized_curve
     with pytest.raises(ValueError):
         normalized_curve(0,100,values,benefit=benefit)
+
+
+@pytest.mark.parametrize('benefit', [True, False])
+def test_editable_endpoints_interpolate_and_clamp(benefit):
+    from analysis import normalized_curve
+    points = normalized_curve(0,100,[.3,.5,.4,.6,.5,.7],benefit=benefit)
+    np.testing.assert_allclose(utility([-10,0,10,90,100,110],points),
+                               [.3,.3,.4,.6,.7,.7])
 
 
 def test_display_equation_uses_normalized_input_and_clamped_endpoints():

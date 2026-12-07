@@ -55,9 +55,14 @@ def test_live_component_commits_persist_and_flow_downstream(monkeypatch):
     app.sidebar.radio[0].set_value(SECTIONS[1]).run()
     assert app.session_state['curves']['technical_test_score'][1,1] == .2
     payload['technical_test_score']['values'][0] = .5
+    payload['technical_test_score']['values'][-1] = .8
+    app.run()
+    assert not app.error
+    np.testing.assert_allclose(app.session_state['curves']['technical_test_score'][[0,-1],1], [.5,.8])
+    payload['technical_test_score']['values'][0] = -0.1
     app.run()
     assert app.error
-    assert app.session_state['curves']['technical_test_score'][0,1] == 0
+    assert app.session_state['curves']['technical_test_score'][0,1] == .5
 
 
 def test_no_constraints_and_only_exclusions_shown():
@@ -127,15 +132,16 @@ def test_risk_inputs_persist_across_navigation():
     assert not app.exception
 
 
-def test_fixed_endpoints_repair_existing_session():
+def test_edited_endpoints_persist_across_navigation():
     app = start()
     for key in app.session_state['curves']:
         app.session_state['curves'][key][[0,-1],1] = [.3,.7]
     app.sidebar.radio[0].set_value(SECTIONS[1]).run()
     assert not app.exception
-    for key, points in app.session_state['curves'].items():
-        expected = [1,0] if key == 'expected_salary' else [0,1]
-        np.testing.assert_array_equal(points[[0,-1],1],expected)
+    app.sidebar.radio[0].set_value(SECTIONS[3]).run()
+    app.sidebar.radio[0].set_value(SECTIONS[1]).run()
+    for points in app.session_state['curves'].values():
+        np.testing.assert_array_equal(points[[0,-1],1],[.3,.7])
     assert len(app.slider) == 0
 
 

@@ -46,11 +46,6 @@ def show_sensitivity(s, ids):
 
 
 init()
-# Apply the fixed endpoint requirement to curves already present in a live session.
-for feature in CRITERIA:
-    points = st.session_state.curves[feature.key].copy()
-    points[0,1], points[-1,1] = (0., 1.) if feature.benefit else (1., 0.)
-    st.session_state.curves[feature.key] = points
 with st.sidebar:
     st.title('Decision Lab')
     st.caption('SYS 660 · Candidate selection')

@@ -128,15 +128,12 @@ def utility(x, points):
 
 
 def normalized_curve(lower, upper, values, benefit=True):
-    """Six bounded utilities with fixed worst/best endpoints, stored in raw units."""
+    """Six editable bounded utilities, including endpoints, stored in raw units."""
     values = np.asarray(values, dtype=float)
     if values.shape != (6,) or not np.isfinite(values).all() or np.any((values < 0) | (values > 1)):
         raise ValueError('Provide six finite utility values between 0 and 1.')
     if not np.isfinite([lower, upper]).all() or lower >= upper:
         raise ValueError('Reference range must be finite and increasing.')
-    expected = (0., 1.) if benefit else (1., 0.)
-    if (values[0], values[-1]) != expected:
-        raise ValueError('Worst reference utility must be 0 and best reference utility must be 1.')
     return np.column_stack((np.linspace(lower, upper, 6), values))
 
 
