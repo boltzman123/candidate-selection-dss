@@ -290,7 +290,20 @@ def test_draw_selection_survives_count_and_candidate_changes():
     app.number_input(key='risk_count').set_value(100).run()
     assert not app.exception
     assert 1 <= app.number_input(key='risk_draw').value <= 100
-    app.selectbox(key='risk_pair_a').set_value(app.selectbox(key='risk_pair_a').options[-1]).run()
+    assert not any(s.value == 'Pairwise candidate comparison' for s in app.subheader)
     app.session_state['constraints'] = {'technical_test_score': ('min', 90.)}
     app.run()
+    assert not app.exception
+
+
+def test_risk_chart_selection_and_removed_pairwise_workspace():
+    app = start()
+    app.sidebar.radio[0].set_value(SECTIONS[5]).run()
+    assert not any('Pairwise candidate comparison' in s.value for s in app.subheader)
+    assert not any(s.key in ('risk_pair_a','risk_pair_b') for s in app.selectbox)
+    app.multiselect(key='risk_compare').set_value([]).run()
+    assert not app.exception
+    assert any('Select at least one candidate' in x.value for x in app.info)
+    names = app.multiselect(key='risk_compare').options[:5]
+    app.multiselect(key='risk_compare').set_value(names).run()
     assert not app.exception

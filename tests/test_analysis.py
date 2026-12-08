@@ -440,3 +440,17 @@ def test_decision_summary_single_tied_and_all_criteria(data):
     assert facts['nearest']['k'] == expected['k']
     assert facts['nearest']['distance'] == expected['distance']
     assert facts['delta'].sum() == pytest.approx(facts['gap'])
+
+
+def test_score_histograms_share_bins_and_preserve_all_draws(data):
+    from analysis import score_histograms
+    for q in [0, .05, .2]:
+        sim = monte_carlo(data, default_curves(), np.ones(6)/6, q=q, count=100)
+        hist = score_histograms(sim, [0, 1])
+        assert len(hist['edges']) == 33
+        assert np.all(np.diff(hist['edges']) > 0)
+        np.testing.assert_allclose(hist['frequencies'].sum(axis=1), 1)
+        for j in [0, 1]:
+            expected, _ = np.histogram(sim['scores'][:,j], bins=hist['edges'])
+            np.testing.assert_array_equal(hist['frequencies'][j], expected/100)
+    assert score_histograms(sim, [])['frequencies'].shape == (0,32)

@@ -415,3 +415,17 @@ def decision_summary(base, simulation, weights):
                 alternative=alternative,
                 pairwise=pairwise_comparison(simulation, first, alternative) if alternative is not None else None,
                 sensitivity=overview, nearest=next((r for r in overview if np.isfinite(r['distance'])), None))
+
+
+def score_histograms(simulation, indices, bins=32):
+    """Common, data-scaled bins for comparing empirical score distributions."""
+    if not indices:
+        return dict(edges=np.array([]), frequencies=np.empty((0, bins)))
+    scores = simulation['scores'][:, indices]
+    baseline = simulation['summary'].iloc[indices]['Baseline score'].to_numpy()
+    low, high = min(float(scores.min()), float(baseline.min())), max(float(scores.max()), float(baseline.max()))
+    padding = max((high-low)*.05, .001)
+    edges = np.linspace(max(0., low-padding), min(1., high+padding), bins+1)
+    frequencies = np.array([np.histogram(scores[:,j], bins=edges)[0]/len(scores)
+                            for j in range(len(indices))])
+    return dict(edges=edges, frequencies=frequencies)
