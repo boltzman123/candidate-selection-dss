@@ -5,7 +5,6 @@ import numpy as np
 import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
-from plotly.subplots import make_subplots
 import streamlit as st
 from streamlit.components.v1 import declare_component
 from analysis import (CRITERIA, KEYS, SCALE, RI, TOL, ahp, default_curves,
@@ -462,7 +461,7 @@ def render_risk(sim, facts, colors):
     st.write(simulation_interpretation(facts))
     st.divider()
     st.subheader('How do simulated scores vary?')
-    st.caption('Compare up to five candidates. Each panel uses the same score scale and bin widths, so distributions can be compared without overlapping bars.')
+    st.caption('Each colored line shows one candidate’s simulated scores on the same plot. Click a candidate in the legend to hide or show its curve.')
     selected = st.multiselect('Candidates to compare', ids,
                               default=[ids[i] for i in dict.fromkeys([first] + ([facts['alternative']] if facts['alternative'] is not None else []))],
                               max_selections=5, key='risk_compare')
@@ -471,34 +470,24 @@ def render_risk(sim, facts, colors):
     else:
         histograms = score_histograms(sim, [ids.index(n) for n in selected])
         edges = histograms['edges']
-        titles = []
-        for name in selected:
+        fig = go.Figure()
+        for index, name in enumerate(selected):
             row = summary.iloc[ids.index(name)]
-            titles.append(f"{name}{' · Baseline optimal' if name in leader_ids else ''}"
-                          f"   |   Baseline {row['Baseline score']:.4f} · Simulated mean {row['Mean simulated score']:.4f}")
-        fig = make_subplots(rows=len(selected), cols=1, shared_xaxes=True, shared_yaxes=True,
-                            vertical_spacing=.13 if len(selected)>1 else 0, subplot_titles=titles)
-        for panel, name in enumerate(selected, 1):
-            row = summary.iloc[ids.index(name)]
-            fig.add_trace(go.Bar(x=(edges[:-1]+edges[1:])/2, y=histograms['frequencies'][panel-1],
-                width=np.diff(edges)*.94, marker_color=colors[name], showlegend=False,
+            label = name + (' ★ Baseline optimal' if name in leader_ids else '')
+            fig.add_trace(go.Scatter(x=(edges[:-1]+edges[1:])/2, y=histograms['frequencies'][index],
+                mode='lines', name=label, legendgroup=name,
+                line=dict(color=colors[name], width=3 if name in leader_ids else 2),
                 customdata=np.column_stack((edges[:-1], edges[1:])),
                 hovertemplate=name+'<br>Score: %{customdata[0]:.4f}–%{customdata[1]:.4f}'
-                              '<br>%{y:.1%} of simulations<extra></extra>'), row=panel, col=1)
-            for field, dash, color in [('Baseline score','dash','#182b49'), ('Mean simulated score','dot',colors[name])]:
-                fig.add_vline(x=row[field], line_dash=dash, line_color=color, line_width=2, row=panel, col=1)
-            fig.update_yaxes(title_text='Simulations', tickformat='.0%', rangemode='tozero', row=panel, col=1)
-        for label, dash, color in [('Baseline score','dash','#182b49'), ('Simulated mean','dot','#64748b')]:
-            fig.add_trace(go.Scatter(x=[None], y=[None], mode='lines', name=label,
-                                    line=dict(dash=dash, color=color, width=2)), row=1, col=1)
-        fig.update_xaxes(tickformat='.3f', range=[edges[0],edges[-1]])
-        fig.update_xaxes(title_text='Aggregate utility score → Higher is better', row=len(selected), col=1)
-        fig.update_layout(height=220*len(selected)+100, bargap=.05, plot_bgcolor='white',
-                          margin=dict(l=65,r=25,t=85,b=55),
-                          legend=dict(orientation='h', y=1.12, x=0), font=dict(size=13))
-        fig.update_annotations(font_size=13, x=0, xanchor='left')
+                              '<br>%{y:.1%} of simulations'
+                              +f"<br>Baseline: {row['Baseline score']:.4f}<br>Simulated mean: {row['Mean simulated score']:.4f}<extra></extra>"))
+        fig.update_layout(height=460, plot_bgcolor='white',
+            xaxis=dict(title='Aggregate utility score → Higher is better',tickformat='.3f',range=[edges[0],edges[-1]]),
+            yaxis=dict(title='Share of simulations',tickformat='.0%',rangemode='tozero'),
+            margin=dict(l=65,r=25,t=75,b=55),
+            legend=dict(orientation='h',y=1.14,x=0,groupclick='togglegroup'),font=dict(size=13))
         st.plotly_chart(fig, use_container_width=True, key='risk_distribution', config={'displayModeBar': False})
-        st.caption('Taller bars mean that score range occurred more often; a wider spread means more score variability. Dashed lines mark baseline scores; dotted lines mark simulated means. When they coincide, the values above each panel make this explicit.')
+        st.caption('Higher peaks mean scores are more concentrated; wider curves mean more variability. Overlapping curves show similar possible scores. Lines connect observed frequencies across score ranges. Hover for baseline and mean scores. ★ identifies the baseline optimum.')
     st.markdown('#### Compare simulated score ranges')
     st.caption('All feasible candidates, ordered by simulated mean. Each colored line spans the middle 90% of simulated scores (5th–95th percentiles).')
     interval = go.Figure()
