@@ -13,10 +13,10 @@ PYTHONPYCACHEPREFIX="$PWD/.pycache" .venv/bin/python -m pytest -q
 PYTHONPYCACHEPREFIX="$PWD/.pycache" .venv/bin/python -m streamlit run app.py
 ```
 
-On Windows (PowerShell):
+On Windows (PowerShell), with Python 3.12 
 
 ```powershell
-py -m venv .venv
+py -3.12 -m venv .venv
 .\.venv\Scripts\python -m pip install -r requirements-dev.txt
 .\.venv\Scripts\python -m pytest -q
 .\.venv\Scripts\python -m streamlit run app.py
