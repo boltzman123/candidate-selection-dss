@@ -13,6 +13,15 @@ PYTHONPYCACHEPREFIX="$PWD/.pycache" .venv/bin/python -m pytest -q
 PYTHONPYCACHEPREFIX="$PWD/.pycache" .venv/bin/python -m streamlit run app.py
 ```
 
+On Windows (PowerShell):
+
+```powershell
+py -m venv .venv
+.\.venv\Scripts\python -m pip install -r requirements-dev.txt
+.\.venv\Scripts\python -m pytest -q
+.\.venv\Scripts\python -m streamlit run app.py
+```
+
 The existing environment is already installed. Open http://localhost:8501. Stop the server with Ctrl+C. All paths to bundled data are relative to `app.py`, not the current working directory. The bytecode prefix keeps interpreter caches inside the project, including on macOS installations that set a global cache path. No API keys or secrets are needed.
 
 Portable installation after activating a virtual environment:
